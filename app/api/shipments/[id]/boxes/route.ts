@@ -36,6 +36,8 @@ const schema = z.object({
   boxItems: z.array(z.unknown()).optional(),
   box_items: z.array(z.unknown()).optional(),
   contents: z.array(z.unknown()).optional(),
+  // The pallet a box is stacked on, if any — a note on the box, no pallet record needed.
+  palletNumber: z.string().trim().max(40).optional().nullable(),
   ...boxWeightOverrideFields,
 });
 
@@ -150,6 +152,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
           sub_shipment_id: subShipmentId,
           box_number: count + 1,
           manual_box_number: manualBoxNumber,
+          pallet_number: body.palletNumber || null,
           box_type: boxType,
           box_size: boxSize,
           length_cm: dims.l,
