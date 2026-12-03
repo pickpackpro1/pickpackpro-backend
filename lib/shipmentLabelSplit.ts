@@ -24,6 +24,21 @@ function publicUrlFor(file: { file_type: string; storage_path: string }) {
   return supabaseAdmin.storage.from(bucketFor(file.file_type)).getPublicUrl(file.storage_path).data.publicUrl;
 }
 
+type LabelFile = { id: string; file_type: string; storage_path: string; mime_type: string; original_filename: string };
+
+function isPdfFile(file: LabelFile) {
+  return file.mime_type === "application/pdf" || file.original_filename.toLowerCase().endsWith(".pdf");
+}
+
+async function readLabelPdf(file: LabelFile) {
+  const download = await supabaseAdmin.storage.from(bucketFor(file.file_type)).download(file.storage_path);
+  if (download.error || !download.data) {
+    throw new ApiError(`Could not download the label file: ${download.error?.message ?? "empty file"}`, 502);
+  }
+  const bytes = new Uint8Array(await download.data.arrayBuffer());
+  return { file, bytes, scan: await scanFnskuPages(bytes) };
+}
+
 export type IsolatedLabelResult = {
   url: string;
   /** How many labels the prepared file holds — what will actually print */
@@ -62,23 +77,47 @@ export async function isolateLineItemLabel(input: {
   });
   if (!item) throw new ApiError("Shipment line item not found", 404);
 
-  const source = item.uploaded_files;
-  if (!source) throw new ApiError("No FNSKU label has been uploaded for this product yet.", 422, { code: "NO_LABEL_FILE" });
-
   const fnsku = item.fnsku.trim().toUpperCase();
-  const isPdf = source.mime_type === "application/pdf" || source.original_filename.toLowerCase().endsWith(".pdf");
-  // Image/CSV labels are a single label already — nothing to pull apart.
-  if (!isPdf) {
-    return { url: publicUrlFor(source), pages: 1, isolated: true, alreadyIsolated: true, fnsku };
+  const own = item.uploaded_files;
+  if (own && !isPdfFile(own)) {
+    // Image/CSV labels are a single label already — nothing to pull apart.
+    return { url: publicUrlFor(own), pages: 1, isolated: true, alreadyIsolated: true, fnsku };
   }
 
-  const bucket = bucketFor(source.file_type);
-  const download = await supabaseAdmin.storage.from(bucket).download(source.storage_path);
-  if (download.error || !download.data) {
-    throw new ApiError(`Could not download the label file: ${download.error?.message ?? "empty file"}`, 502);
+  // The line's own file first; if it has none, or this product isn't in it, look through the other
+  // label PDFs on the shipment — clients often upload one file for every product against one line.
+  let found = own ? await readLabelPdf(own) : null;
+  if (!found?.scan.pagesByFnsku[fnsku]) {
+    const lineIds = await prisma.shipment_line_items.findMany({ where: { shipment_id: item.shipment_id }, select: { id: true } });
+    const others = await prisma.uploaded_files.findMany({
+      where: {
+        client_id: item.shipments.client_id,
+        file_type: "fnsku_label",
+        linked_entity_id: { in: [item.shipment_id, ...lineIds.map((line) => line.id)] },
+        ...(own ? { id: { not: own.id } } : {}),
+      },
+      orderBy: { uploaded_at: "desc" },
+    });
+    // Originals only (not files we split out ourselves), biggest first: that's the all-products file.
+    const candidates = others
+      .filter((file) => isPdfFile(file) && !(file.metadata as { splitFromFileId?: string } | null)?.splitFromFileId)
+      .sort((a, b) => b.file_size_bytes - a.file_size_bytes);
+    for (const candidate of candidates) {
+      const read = await readLabelPdf(candidate);
+      if (read.scan.pagesByFnsku[fnsku]) {
+        found = read;
+        break;
+      }
+    }
   }
-  const pdfBytes = new Uint8Array(await download.data.arrayBuffer());
-  const scan = await scanFnskuPages(pdfBytes);
+  if (!found) {
+    throw new ApiError(`No label file on this shipment contains ${fnsku}. Upload the FNSKU labels, then scan again.`, 422, {
+      code: "NO_LABEL_FILE",
+    });
+  }
+
+  const { file: source, bytes: pdfBytes, scan } = found;
+  const bucket = bucketFor(source.file_type);
   const pages = scan.pagesByFnsku[fnsku];
 
   // How many labels this product actually needs.
