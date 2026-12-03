@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import { Prisma } from "@prisma/client";
 import { ApiError } from "./apiResponse";
+import { boxPrepFields, serviceNames } from "./linePrep";
 
 type Db = Prisma.TransactionClient;
 type JsonRecord = Record<string, unknown>;
@@ -139,6 +140,8 @@ export async function buildValidatedBoxContents(
       id: true,
       product_name: true,
       qty_received: true,
+      services_selected: true,
+      service_status: true,
       products: { select: { sku: true, product_name: true } },
     },
   });
@@ -221,6 +224,8 @@ export async function buildValidatedBoxContents(
     }
   }
 
+  const names = await serviceNames(prisma);
+
   return allocations.map((allocation) => {
     const lineItem = lineItemsById.get(allocation.shipmentItemId);
     const sku = allocation.sku || lineItem?.products.sku || "";
@@ -240,6 +245,7 @@ export async function buildValidatedBoxContents(
       quantity: allocation.quantity,
       qty: allocation.quantity,
       units: allocation.quantity,
+      ...(lineItem ? boxPrepFields(lineItem, names) : {}),
     };
   }) as Prisma.InputJsonValue[];
 }
