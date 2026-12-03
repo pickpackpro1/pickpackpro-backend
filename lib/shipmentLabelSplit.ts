@@ -87,6 +87,15 @@ export async function isolateLineItemLabel(input: {
   // The line's own file first; if it has none, or this product isn't in it, look through the other
   // label PDFs on the shipment — clients often upload one file for every product against one line.
   let found = own ? await readLabelPdf(own) : null;
+  // A file we cut down earlier can hold fewer labels than are wanted now — go back to what the client sent.
+  const originalId = (own?.metadata as { splitFromFileId?: string } | null | undefined)?.splitFromFileId;
+  if (originalId && input.quantity && input.quantity > (found?.scan.pagesByFnsku[fnsku]?.length ?? 0)) {
+    const original = await prisma.uploaded_files.findUnique({ where: { id: originalId } });
+    if (original && isPdfFile(original)) {
+      const read = await readLabelPdf(original);
+      if (read.scan.pagesByFnsku[fnsku]) found = read;
+    }
+  }
   if (!found?.scan.pagesByFnsku[fnsku]) {
     const lineIds = await prisma.shipment_line_items.findMany({ where: { shipment_id: item.shipment_id }, select: { id: true } });
     const others = await prisma.uploaded_files.findMany({
