@@ -187,6 +187,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         receivingComplete,
         receiving_complete: receivingComplete,
         status: receivingComplete && canSetReceivedStatus ? ShipmentStatus.received : shipment.status,
+        previousStatus: shipment.status,
       };
     }, RECEIVE_TRANSACTION_OPTIONS);
     await prisma.audit_logs.create({
@@ -208,8 +209,12 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       const clientUser = await prisma.users.findFirst({
         where: { client_id: shipment.client_id, role: "client" },
       });
-      if (clientUser) {
-        const hasReceivingIssue = !result.receivingComplete || result.discrepancies.length > 0;
+      // Each scan saves a partial count, so a "discrepancy" mid-receiving is not real. Discrepancy
+      // emails are off until there is a proper "receiving finished" step; the client is told once,
+      // when the whole shipment has been received with every quantity matching.
+      const justCompleted = result.receivingComplete && result.status === "received" && result.previousStatus !== "received";
+      if (clientUser && justCompleted) {
+        const hasReceivingIssue = false;
         await prisma.notifications.create({
           data: {
             user_id: clientUser.id,
