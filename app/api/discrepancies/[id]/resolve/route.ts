@@ -137,11 +137,6 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
         },
       });
 
-      const shipment = await tx.shipments.findUniqueOrThrow({
-        where: { id: item.shipment_id },
-        include: shipmentContractInclude,
-      });
-
       return {
         ...updated,
         difference,
@@ -150,10 +145,20 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
         total_remaining_qty: totalRemainingQty,
         receivingComplete,
         receiving_complete: receivingComplete,
-        shipment: serializeShipment(shipment),
       };
     });
-    return success(result);
+    // Read the full shipment after the save, so the save itself stays short. The quantity is already saved here,
+    // so a failed read must not look like a failed save: retrying an "additional" quantity would add it twice.
+    try {
+      const shipment = await prisma.shipments.findUniqueOrThrow({
+        where: { id: result.shipment_id },
+        include: shipmentContractInclude,
+      });
+      return success({ ...result, shipment: serializeShipment(shipment) });
+    } catch (readErr) {
+      console.error("[discrepancy] Saved, but the shipment could not be read back:", readErr);
+      return success(result);
+    }
   } catch (err) {
     return handleApiError(err);
   }

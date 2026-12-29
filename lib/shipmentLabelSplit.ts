@@ -1,3 +1,5 @@
+import { randomUUID } from "crypto";
+import { Prisma } from "@prisma/client";
 import { ApiError } from "@/lib/apiResponse";
 import { buildPdfFromPages, labelsAreIdentical, loadPdf, pageSequenceForQuantity, scanFnskuPages } from "@/lib/fnskuPdfSplit";
 import { prisma } from "@/lib/prisma";
@@ -223,7 +225,9 @@ export async function isolateLineItemLabel(input: {
 }
 
 // Splits one multi-product FNSKU label PDF into a label file per shipment line, matched by the FNSKU text on each page.
-// Storage uploads can't join a DB transaction, so each line is saved independently and failures are reported per line.
+// Files are uploaded several at a time (failures are reported per line), then every line is linked to its file at once.
+const LABEL_UPLOADS_AT_ONCE = 8;
+
 export async function splitShipmentLabelPdf(input: {
   shipmentId: string;
   fileId: string;
@@ -271,6 +275,7 @@ export async function splitShipmentLabelPdf(input: {
   const shipmentFnskus = new Set<string>();
   const split: ShipmentLabelSplitResult["split"] = [];
   const skipped: ShipmentLabelSplitResult["skipped"] = [];
+  const toUpload: Array<{ itemId: string; sku: string; fnsku: string; pages: number[] }> = [];
 
   for (const item of shipment.shipment_line_items) {
     const fnsku = item.fnsku.trim().toUpperCase();
@@ -292,36 +297,70 @@ export async function splitShipmentLabelPdf(input: {
       continue;
     }
 
-    const labelBytes = await buildPdfFromPages(pdf, pages);
-    const fileName = `${safeFilePart(sku || fnsku)}-${fnsku}-${pages.length}-labels.pdf`;
-    const storagePath = `item/${item.id}/fnsku_label/${Date.now()}-${fileName}`;
-    const upload = await supabaseAdmin.storage
-      .from(bucket)
-      .upload(storagePath, labelBytes, { contentType: "application/pdf", upsert: false });
-    if (upload.error) {
-      skipped.push({ lineItemId: item.id, sku, fnsku, reason: `Upload failed: ${upload.error.message}` });
-      continue;
-    }
+    toUpload.push({ itemId: item.id, sku, fnsku, pages });
+  }
 
-    const record = await prisma.uploaded_files.create({
-      data: {
-        uploader_user_id: input.actor.userId,
-        client_id: shipment.client_id,
-        file_type: "fnsku_label",
-        original_filename: fileName,
-        storage_path: storagePath,
-        file_size_bytes: labelBytes.byteLength,
-        mime_type: "application/pdf",
-        linked_entity_type: "item",
-        linked_entity_id: item.id,
-        metadata: { splitFromFileId: source.id, fnsku, sku, pages },
-      },
-    });
-    await prisma.shipment_line_items.update({
-      where: { id: item.id },
-      data: { fnsku_label_file_id: record.id, updated_at: new Date() },
-    });
-    split.push({ lineItemId: item.id, sku, fnsku, labels: pages.length, fileId: record.id });
+  const saved: Array<{ fileId: string; storagePath: string; fileName: string; size: number; line: (typeof toUpload)[number] }> = [];
+  for (let start = 0; start < toUpload.length; start += LABEL_UPLOADS_AT_ONCE) {
+    const uploads = await Promise.all(
+      toUpload.slice(start, start + LABEL_UPLOADS_AT_ONCE).map(async (line) => {
+        const fileName = `${safeFilePart(line.sku || line.fnsku)}-${line.fnsku}-${line.pages.length}-labels.pdf`;
+        const storagePath = `item/${line.itemId}/fnsku_label/${Date.now()}-${fileName}`;
+        try {
+          const labelBytes = await buildPdfFromPages(pdf, line.pages);
+          const upload = await supabaseAdmin.storage
+            .from(bucket)
+            .upload(storagePath, labelBytes, { contentType: "application/pdf", upsert: false });
+          return { line, fileName, storagePath, size: labelBytes.byteLength, error: upload.error?.message };
+        } catch (err) {
+          // One damaged page must not stop the other products' labels.
+          return { line, fileName, storagePath, size: 0, error: err instanceof Error ? err.message : "unreadable page" };
+        }
+      }),
+    );
+    for (const { line, fileName, storagePath, size, error } of uploads) {
+      if (error) {
+        skipped.push({ lineItemId: line.itemId, sku: line.sku, fnsku: line.fnsku, reason: `Upload failed: ${error}` });
+        continue;
+      }
+      saved.push({ fileId: randomUUID(), storagePath, fileName, size, line });
+    }
+  }
+
+  if (saved.length) {
+    try {
+      await prisma.$transaction([
+        prisma.uploaded_files.createMany({
+          data: saved.map(({ fileId, storagePath, fileName, size, line }) => ({
+            id: fileId,
+            uploader_user_id: input.actor.userId,
+            client_id: shipment.client_id,
+            file_type: "fnsku_label" as const,
+            original_filename: fileName,
+            storage_path: storagePath,
+            file_size_bytes: size,
+            mime_type: "application/pdf",
+            linked_entity_type: "item",
+            linked_entity_id: line.itemId,
+            metadata: { splitFromFileId: source.id, fnsku: line.fnsku, sku: line.sku, pages: line.pages },
+          })),
+        }),
+        prisma.$executeRaw`
+          update shipment_line_items as item
+          set fnsku_label_file_id = files.file_id, updated_at = ${new Date()}
+          from (values ${Prisma.join(saved.map(({ fileId, line }) => Prisma.sql`(${line.itemId}::uuid, ${fileId}::uuid)`))}) as files(item_id, file_id)
+          where item.id = files.item_id
+        `,
+      ]);
+    } catch (err) {
+      // Don't leave the uploaded files behind, unless the save went through and only its reply was lost.
+      const linked = await prisma.uploaded_files.count({ where: { id: { in: saved.map((file) => file.fileId) } } }).catch(() => null);
+      if (linked === 0) await supabaseAdmin.storage.from(bucket).remove(saved.map((file) => file.storagePath));
+      throw err;
+    }
+    for (const { fileId, line } of saved) {
+      split.push({ lineItemId: line.itemId, sku: line.sku, fnsku: line.fnsku, labels: line.pages.length, fileId });
+    }
   }
 
   const result: ShipmentLabelSplitResult = {

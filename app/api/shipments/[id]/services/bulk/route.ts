@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { Prisma } from "@prisma/client";
 import { handleApiError, success } from "@/lib/apiResponse";
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -14,27 +13,21 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   try {
     const user = await requireRole(req, ["admin", "staff"]);
     const body = await json(req, schema);
-    const result = await prisma.$transaction(async (tx) => {
-      const items = await tx.shipment_line_items.findMany({ where: { shipment_id: params.id } });
-      for (const item of items) {
-        const selected = item.services_selected as string[] | null;
-        if (!(selected ?? []).includes(body.serviceType)) continue;
-        const current = (item.service_status as Record<string, unknown> | null) ?? {};
-        await tx.shipment_line_items.update({
-          where: { id: item.id },
-          data: {
-            service_status: {
-              ...current,
-              [body.serviceType]: body.status.toUpperCase(),
-              [`${body.serviceType}:staffId`]: user.userId,
-              [`${body.serviceType}:completedAt`]: body.status.toUpperCase() === "DONE" ? new Date().toISOString() : current[`${body.serviceType}:completedAt`],
-            } as Prisma.InputJsonValue,
-            updated_at: new Date(),
-          },
-        });
-      }
-      return tx.shipment_line_items.findMany({ where: { shipment_id: params.id } });
-    });
+    const status = body.status.toUpperCase();
+    const change = {
+      [body.serviceType]: status,
+      [`${body.serviceType}:staffId`]: user.userId,
+      ...(status === "DONE" ? { [`${body.serviceType}:completedAt`]: new Date().toISOString() } : {}),
+    };
+    // One statement for the whole shipment — one write per product ran past the time limit on big shipments.
+    await prisma.$executeRaw`
+      update shipment_line_items
+      set service_status = (case when jsonb_typeof(service_status) = 'object' then service_status else '{}'::jsonb end) || ${JSON.stringify(change)}::jsonb,
+          updated_at = ${new Date()}
+      where shipment_id = ${params.id}::uuid
+        and services_selected @> ${JSON.stringify([body.serviceType])}::jsonb
+    `;
+    const result = await prisma.shipment_line_items.findMany({ where: { shipment_id: params.id } });
     return success(result);
   } catch (err) {
     return handleApiError(err);
