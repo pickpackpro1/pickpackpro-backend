@@ -1,3 +1,4 @@
+import { compactSuccess } from "@/lib/compactJson";
 import { z } from "zod";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireClientAccess, requireRole, requireUser } from "@/lib/auth";
@@ -108,7 +109,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       };
     });
 
-    return success({
+    return compactSuccess(req, {
       boxes: subShipment.outbound_boxes.map((box) =>
         serializeBoxOwnership(box, { subShipmentReference: subShipment.reference }),
       ),

@@ -1,3 +1,4 @@
+import { compactSuccess } from "@/lib/compactJson";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireClientAccess, requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -28,7 +29,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       acc[task.serviceType].push(task);
       return acc;
     }, {});
-    return success({ tasks, grouped });
+    return compactSuccess(req, { tasks, grouped });
   } catch (err) {
     return handleApiError(err);
   }

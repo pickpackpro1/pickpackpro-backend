@@ -1,3 +1,4 @@
+import { compactSuccess } from "@/lib/compactJson";
 import { BoxType, Prisma } from "@prisma/client";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { boxNumberResponseFields, displayBoxTitle } from "@/lib/boxNumbers";
@@ -1243,7 +1244,7 @@ export async function getShipmentViewBundle(
       active_check_ins: activeCheckIns,
     };
 
-    return success({
+    return compactSuccess(req, {
       mode,
       view: "shipment_bundle",
       shipment: shipmentPayload,

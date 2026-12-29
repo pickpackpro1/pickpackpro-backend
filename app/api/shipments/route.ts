@@ -1,3 +1,4 @@
+import { compactSuccess } from "@/lib/compactJson";
 import { ShipmentStatus } from "@prisma/client";
 import { z } from "zod";
 import { handleApiError, success } from "@/lib/apiResponse";
@@ -66,7 +67,7 @@ export async function GET(req: Request) {
       }),
       prisma.shipments.count({ where }),
     ]);
-    return success({ rows: rows.map(serializeShipment), total, page, limit, totalPages: Math.ceil(total / limit) });
+    return compactSuccess(req, { rows: rows.map(serializeShipment), total, page, limit, totalPages: Math.ceil(total / limit) });
   } catch (err) {
     return handleApiError(err);
   }

@@ -1,3 +1,4 @@
+import { compactSuccess } from "@/lib/compactJson";
 import { Prisma, ShipmentStatus } from "@prisma/client";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireUser } from "@/lib/auth";
@@ -231,7 +232,7 @@ export async function GET(req: Request) {
       };
     });
 
-    return success({ rows: summaries, total, page, limit, totalPages: Math.ceil(total / limit), view: "summary" });
+    return compactSuccess(req, { rows: summaries, total, page, limit, totalPages: Math.ceil(total / limit), view: "summary" });
   } catch (err) {
     return handleApiError(err);
   }

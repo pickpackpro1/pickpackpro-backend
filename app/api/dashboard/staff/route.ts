@@ -1,3 +1,4 @@
+import { compactSuccess } from "@/lib/compactJson";
 import { handleApiError, success } from "@/lib/apiResponse";
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -58,7 +59,7 @@ export async function GET(req: Request) {
       }),
     ]);
 
-    return success({
+    return compactSuccess(req, {
       myAssignedShipments,
       unassignedShipments,
       pendingArrivals,

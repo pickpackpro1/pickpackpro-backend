@@ -1,3 +1,4 @@
+import { compactSuccess } from "@/lib/compactJson";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
@@ -54,7 +55,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     ]);
     const serializedDraftFiles = draftFiles.map(serializeUploadedFile).filter(Boolean);
     const noteAttachments = serializeShipmentNoteAttachments(shipmentFiles);
-    return success({
+    return compactSuccess(req, {
       ...serializeShipment(shipment),
       draftFiles: serializedDraftFiles,
       draft_files: serializedDraftFiles,

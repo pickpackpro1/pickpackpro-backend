@@ -1,3 +1,4 @@
+import { compactSuccess } from "@/lib/compactJson";
 import { z } from "zod";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireClientAccess, requireRole, requireUser } from "@/lib/auth";
@@ -82,7 +83,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       );
       return { ...subShipment, ...publicSubShipmentStatusFields(subShipment.status), outbound_boxes: boxes, boxes };
     });
-    return success({ subShipments, sub_shipments: subShipments, availability });
+    return compactSuccess(req, { subShipments, sub_shipments: subShipments, availability });
   } catch (err) {
     return handleApiError(err);
   }

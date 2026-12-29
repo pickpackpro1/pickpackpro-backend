@@ -1,3 +1,5 @@
+import { randomUUID } from "crypto";
+import { Prisma } from "@prisma/client";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireClientAccess, requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
@@ -68,35 +70,39 @@ export async function POST(req: Request) {
     if (upload.error) throw new ApiError(upload.error.message, 400);
 
     const now = new Date();
-    const fileRecords = await prisma.$transaction(async (tx) => {
-      const created = [];
-      const subShipmentIds = new Set<string>();
-      for (const box of boxes) {
-        const record = await tx.uploaded_files.create({
-          data: {
+    const fileRecords = boxes.map((box) => ({ id: randomUUID(), boxId: box.id }));
+    const subShipmentIds = new Set(boxes.flatMap((box) => (box.sub_shipment_id ? [box.sub_shipment_id] : [])));
+    try {
+      // Two statements however many boxes are ticked — one write per box ran past the time limit on big shipments.
+      await prisma.$transaction(async (tx) => {
+        await tx.uploaded_files.createMany({
+          data: fileRecords.map((record) => ({
+            id: record.id,
             uploader_user_id: user.userId,
             client_id: shipment.client_id,
-            file_type: "fba_shipping_label",
+            file_type: "fba_shipping_label" as const,
             original_filename: file.name,
             storage_path: path,
             file_size_bytes: file.size,
             mime_type: file.type || "application/octet-stream",
             linked_entity_type: "box",
-            linked_entity_id: box.id,
-          },
+            linked_entity_id: record.boxId,
+          })),
         });
-        await tx.outbound_boxes.update({
-          where: { id: box.id },
-          data: { fba_shipping_label_file_id: record.id, label_uploaded_at: now },
-        });
-        if (box.sub_shipment_id) subShipmentIds.add(box.sub_shipment_id);
-        created.push(record);
-      }
-      for (const subShipmentId of subShipmentIds) {
-        await refreshSubShipmentStatusFromBoxes(tx, subShipmentId);
-      }
-      return created;
-    });
+        await tx.$executeRaw`
+          update outbound_boxes as box
+          set fba_shipping_label_file_id = labels.file_id, label_uploaded_at = ${now}
+          from (values ${Prisma.join(fileRecords.map((record) => Prisma.sql`(${record.boxId}::uuid, ${record.id}::uuid)`))}) as labels(box_id, file_id)
+          where box.id = labels.box_id and box.shipment_id = ${shipmentId}::uuid
+        `;
+        for (const subShipmentId of subShipmentIds) {
+          await refreshSubShipmentStatusFromBoxes(tx, subShipmentId);
+        }
+      });
+    } catch (err) {
+      await supabaseAdmin.storage.from(bucket).remove([path]);
+      throw err;
+    }
 
     return success(
       {

@@ -1,3 +1,4 @@
+import { compactSuccess } from "@/lib/compactJson";
 import { BoxType, Prisma, ShipmentStatus } from "@prisma/client";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireRole } from "@/lib/auth";
@@ -618,7 +619,7 @@ export async function GET(req: Request) {
       ];
     });
 
-    return success({
+    return compactSuccess(req, {
       rows,
       total,
       page,
