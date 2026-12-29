@@ -2,6 +2,8 @@ import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
+const PRODUCTS_SAVED_AT_ONCE = 5;
+
 function parseCsv(text: string) {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -193,44 +195,58 @@ export async function POST(req: Request) {
         : [],
     );
 
+    const productFields = (row: (typeof candidates)[number]) => ({
+      product_name: row.productName,
+      default_fnsku: row.defaultFnsku,
+      length_cm: row.lengthCm,
+      width_cm: row.widthCm,
+      height_cm: row.heightCm,
+      weight_kg: row.weightKg,
+      hazmat_flag: row.hazmatFlag,
+      expiry_tracked: row.expiryTracked,
+      lot_tracked: row.lotTracked,
+      needs_bundling: row.needsBundling,
+      bundle_size: row.bundleSize,
+      active: row.active,
+    });
+    const newProduct = (row: (typeof candidates)[number]) => ({
+      client_id: clientId,
+      sku: row.sku,
+      barcode: row.barcode ?? null,
+      ...productFields(row),
+    });
+
+    // Products that do not exist yet are saved together; a SKU repeated in the file updates the first one afterwards.
+    const newRows: typeof candidates = [];
+    let remainingRows: typeof candidates = [];
+    const newSkus = new Set<string>();
     for (const row of candidates) {
+      if (existingSkus.has(row.sku) || newSkus.has(row.sku)) {
+        remainingRows.push(row);
+      } else {
+        newSkus.add(row.sku);
+        newRows.push(row);
+      }
+    }
+
+    if (newRows.length) {
+      try {
+        await prisma.products.createMany({ data: newRows.map(newProduct) });
+        imported += newRows.length;
+        newRows.forEach((row) => existingSkus.add(row.sku));
+      } catch {
+        // One bad row stops the whole group, so save them one by one to keep the good ones and report the bad one.
+        remainingRows = [...newRows, ...remainingRows];
+      }
+    }
+
+    const saveRow = async (row: (typeof candidates)[number]) => {
       try {
         const existing = existingSkus.has(row.sku);
         await prisma.products.upsert({
           where: { client_id_sku: { client_id: clientId, sku: row.sku } },
-          update: {
-            product_name: row.productName,
-            barcode: row.barcode,
-            default_fnsku: row.defaultFnsku,
-            length_cm: row.lengthCm,
-            width_cm: row.widthCm,
-            height_cm: row.heightCm,
-            weight_kg: row.weightKg,
-            hazmat_flag: row.hazmatFlag,
-            expiry_tracked: row.expiryTracked,
-            lot_tracked: row.lotTracked,
-            needs_bundling: row.needsBundling,
-            bundle_size: row.bundleSize,
-            active: row.active,
-            soft_deleted_at: null,
-          },
-          create: {
-            client_id: clientId,
-            product_name: row.productName,
-            sku: row.sku,
-            barcode: row.barcode ?? null,
-            default_fnsku: row.defaultFnsku,
-            length_cm: row.lengthCm,
-            width_cm: row.widthCm,
-            height_cm: row.heightCm,
-            weight_kg: row.weightKg,
-            hazmat_flag: row.hazmatFlag,
-            expiry_tracked: row.expiryTracked,
-            lot_tracked: row.lotTracked,
-            needs_bundling: row.needsBundling,
-            bundle_size: row.bundleSize,
-            active: row.active,
-          },
+          update: { ...productFields(row), barcode: row.barcode, soft_deleted_at: null },
+          create: newProduct(row),
         });
 
         if (existing) updated += 1;
@@ -241,7 +257,20 @@ export async function POST(req: Request) {
       } catch (err) {
         errors.push({ row: row.rowNumber, message: err instanceof Error ? err.message : "Invalid row" });
       }
+    };
+
+    // Rows for the same SKU stay in file order; different SKUs can be saved side by side.
+    const rowsBySku = new Map<string, typeof candidates>();
+    for (const row of remainingRows) rowsBySku.set(row.sku, [...(rowsBySku.get(row.sku) ?? []), row]);
+    const skuGroups = [...rowsBySku.values()];
+    for (let start = 0; start < skuGroups.length; start += PRODUCTS_SAVED_AT_ONCE) {
+      await Promise.all(
+        skuGroups.slice(start, start + PRODUCTS_SAVED_AT_ONCE).map(async (group) => {
+          for (const row of group) await saveRow(row);
+        }),
+      );
     }
+    errors.sort((first, second) => first.row - second.row);
 
     await prisma.audit_logs.create({
       data: {
