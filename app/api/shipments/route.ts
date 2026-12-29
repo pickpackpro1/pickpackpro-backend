@@ -15,7 +15,7 @@ import {
   parseSubmittedItems,
   SHIPMENT_WRITE_TRANSACTION_OPTIONS,
 } from "@/lib/shipmentDrafts";
-import { serializeShipment, shipmentContractInclude } from "@/lib/shipmentContract";
+import { serializeLightShipment, serializeShipment, shipmentContractInclude, shipmentLightSelect } from "@/lib/shipmentContract";
 import { json } from "@/lib/validation";
 
 const createSchema = z.object({
@@ -57,6 +57,19 @@ export async function GET(req: Request) {
           }
         : undefined,
     };
+    if (url.searchParams.get("view") === "light") {
+      const [rows, total] = await Promise.all([
+        prisma.shipments.findMany({
+          where,
+          select: shipmentLightSelect,
+          orderBy: { created_at: "desc" },
+          skip: (page - 1) * limit,
+          take: limit,
+        }),
+        prisma.shipments.count({ where }),
+      ]);
+      return compactSuccess(req, { rows: rows.map(serializeLightShipment), total, page, limit, totalPages: Math.ceil(total / limit), view: "light" });
+    }
     const [rows, total] = await Promise.all([
       prisma.shipments.findMany({
         where,

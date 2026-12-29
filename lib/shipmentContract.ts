@@ -194,7 +194,7 @@ function serializeLineItem(item: Record<string, any>, index: number) {
   };
 }
 
-function sortLineItems(items: ShipmentContractPayload["shipment_line_items"]) {
+function sortLineItems<T extends { display_order: number | null; created_at: Date }>(items: T[]) {
   return [...items].sort((left, right) => {
     const leftOrder = left.display_order ?? Number.MAX_SAFE_INTEGER;
     const rightOrder = right.display_order ?? Number.MAX_SAFE_INTEGER;
@@ -287,6 +287,68 @@ function serializeSubShipment(subShipment: Record<string, any>) {
     pallets: boxes.filter((box: Record<string, any>) => box.box_type === "pallet"),
     looseBoxes: boxes.filter((box: Record<string, any>) => box.box_type === "box" && !box.pallet_id),
     loose_boxes: boxes.filter((box: Record<string, any>) => box.box_type === "box" && !box.pallet_id),
+  };
+}
+
+// `?view=light`: header + quantities + services, for pages that list shipments without opening them.
+export const shipmentLightSelect = {
+  id: true,
+  reference: true,
+  status: true,
+  client_id: true,
+  assigned_to: true,
+  client_notes: true,
+  expected_arrival_date: true,
+  actual_arrival_date: true,
+  dispatched_date: true,
+  completed_date: true,
+  submitted_at: true,
+  created_at: true,
+  updated_at: true,
+  clients: { select: { id: true, company_name: true, email: true, status: true } },
+  shipment_line_items: {
+    select: {
+      id: true,
+      product_name: true,
+      fnsku: true,
+      qty_expected: true,
+      qty_received: true,
+      dispatch_qty: true,
+      services_selected: true,
+      display_order: true,
+      created_at: true,
+      products: { select: { sku: true, product_name: true } },
+    },
+  },
+} satisfies Prisma.shipmentsSelect;
+
+export function serializeLightShipment(shipment: Prisma.shipmentsGetPayload<{ select: typeof shipmentLightSelect }>) {
+  const { shipment_line_items, ...header } = shipment;
+  const lineItems = sortLineItems(shipment_line_items).map((item) => ({
+    id: item.id,
+    sku: item.products?.sku ?? "",
+    productName: item.product_name ?? item.products?.product_name ?? "",
+    fnsku: item.fnsku,
+    expectedQty: item.qty_expected,
+    receivedQty: item.qty_received,
+    dispatchQty: item.dispatch_qty,
+    services: safeJsonArray(item.services_selected),
+  }));
+  const units = lineItems.reduce((sum, item) => sum + Number(item.expectedQty || 0), 0);
+  return {
+    ...header,
+    clientId: header.client_id,
+    clientName: header.clients?.company_name,
+    client: header.clients,
+    expectedArrivalDate: header.expected_arrival_date,
+    actualArrivalDate: header.actual_arrival_date,
+    createdAt: header.created_at,
+    updatedAt: header.updated_at,
+    items: lineItems,
+    lineItems,
+    shipment_line_items: lineItems,
+    units,
+    totalExpectedQty: units,
   };
 }
 

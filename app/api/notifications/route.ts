@@ -13,10 +13,12 @@ export async function GET(req: Request) {
     const user = await requireUser(req);
     const url = new URL(req.url);
     const unreadOnly = url.searchParams.get("unreadOnly") === "true";
+    const limit = Number(url.searchParams.get("limit"));
     const [notifications, unreadCount] = await Promise.all([
       prisma.notifications.findMany({
         where: { user_id: user.userId, read_at: unreadOnly ? null : undefined },
         orderBy: { created_at: "desc" },
+        take: Number.isInteger(limit) && limit > 0 ? limit : undefined,
       }),
       prisma.notifications.count({ where: { user_id: user.userId, read_at: null } }),
     ]);

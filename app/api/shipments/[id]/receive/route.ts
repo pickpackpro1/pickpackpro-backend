@@ -177,7 +177,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
       return {
         discrepancies,
         lineItems,
-        line_items: lineItems,
+        previousQuantities: updates.map((update) => [update.id, itemById.get(update.id)?.qty_received ?? null] as const),
         totalExpectedQty,
         total_expected_qty: totalExpectedQty,
         totalReceivedQty,
@@ -190,6 +190,36 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         previousStatus: shipment.status,
       };
     }, RECEIVE_TRANSACTION_OPTIONS);
+    // Log and return only the lines this scan changed. Storing every line of the shipment (twice) made each
+    // scan write ~300 KB and grew the activity log to 96% of the database.
+    const previousQtyById = new Map(result.previousQuantities);
+    const changedLineItems = result.lineItems
+      .filter((item) => previousQtyById.has(item.id))
+      .map((item) => ({
+        id: item.id,
+        productId: item.product_id,
+        productName: item.product_name,
+        fnsku: item.fnsku,
+        expectedQty: item.expectedQty,
+        previousReceivedQty: previousQtyById.get(item.id) ?? null,
+        receivedQty: item.receivedQty,
+        differenceQty: item.differenceQty,
+        discrepancyFlag: item.qty_discrepancy_flag,
+      }));
+    const receipt = {
+      status: result.status,
+      previousStatus: result.previousStatus,
+      receivingComplete: result.receivingComplete,
+      receiving_complete: result.receivingComplete,
+      totalExpectedQty: result.totalExpectedQty,
+      total_expected_qty: result.totalExpectedQty,
+      totalReceivedQty: result.totalReceivedQty,
+      total_received_qty: result.totalReceivedQty,
+      totalRemainingQty: result.totalRemainingQty,
+      total_remaining_qty: result.totalRemainingQty,
+      discrepancyCount: result.discrepancies.length,
+      lineItems: changedLineItems,
+    };
     await prisma.audit_logs.create({
       data: {
         user_id: user.userId,
@@ -198,7 +228,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         action: "shipment.received",
         entity_type: "shipment",
         entity_id: params.id,
-        after_value: JSON.parse(JSON.stringify(result)),
+        after_value: receipt,
       },
     });
     const shipment = await prisma.shipments.findUnique({
@@ -339,7 +369,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
         }
       }
     }
-    return success(result);
+    return success(receipt);
   } catch (err) {
     return handleApiError(err);
   }

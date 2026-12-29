@@ -1,3 +1,4 @@
+import { compactSuccess } from "@/lib/compactJson";
 import { z } from "zod";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireUser } from "@/lib/auth";
@@ -153,7 +154,7 @@ async function getBatchShipmentServices(req: Request, input: z.infer<typeof batc
   );
   const tasks = shipmentRows.flatMap((shipment) => shipment.tasks);
 
-  return success({
+  return compactSuccess(req, {
     shipments: shipmentRows,
     tasks,
     serviceTasks: tasks,
