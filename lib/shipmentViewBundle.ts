@@ -817,6 +817,271 @@ async function refreshShipmentSubShipmentStatuses(shipment: {
   }
 }
 
+const viewUserSelect = { id: true, full_name: true, email: true, role: true, active: true } satisfies Prisma.usersSelect;
+
+function byId<Row extends { id: string }>(rows: Row[]) {
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
+// Reads every part of the shipment at the same time. One nested query would read them one after another.
+async function loadShipmentForView(shipmentId: string) {
+  const [shipment, clients, users, lineItems, products, lineItemFiles, boxes, boxFiles, subShipments, subShipmentItems, checkIns] =
+    await Promise.all([
+      prisma.shipments.findFirst({
+        where: { id: shipmentId, soft_deleted_at: null },
+        select: {
+          id: true,
+          client_id: true,
+          reference: true,
+          status: true,
+          expected_arrival_date: true,
+          actual_arrival_date: true,
+          estimated_dispatch_date: true,
+          dispatched_date: true,
+          completed_date: true,
+          client_notes: true,
+          draft_payload: true,
+          draft_saved_at: true,
+          submitted_at: true,
+          submitted_by: true,
+          received_by: true,
+          assigned_to: true,
+          created_at: true,
+          updated_at: true,
+        },
+      }),
+      prisma.clients.findMany({
+        where: { shipments: { some: { id: shipmentId } } },
+        select: {
+          id: true,
+          company_name: true,
+          contact_name: true,
+          email: true,
+          phone: true,
+          status: true,
+        },
+      }),
+      prisma.users.findMany({
+        where: {
+          OR: [
+            { shipments_shipments_assigned_toTousers: { some: { id: shipmentId } } },
+            { shipments_shipments_submitted_byTousers: { some: { id: shipmentId } } },
+            { shipments_shipments_received_byTousers: { some: { id: shipmentId } } },
+          ],
+        },
+        select: viewUserSelect,
+      }),
+      prisma.shipment_line_items.findMany({
+        where: { shipment_id: shipmentId },
+        select: {
+          id: true,
+          shipment_id: true,
+          product_id: true,
+          product_name: true,
+          fnsku: true,
+          barcode: true,
+          fnsku_label_file_id: true,
+          qty_expected: true,
+          qty_received: true,
+          dispatch_qty: true,
+          needs_bundling: true,
+          bundle_size: true,
+          display_order: true,
+          qty_discrepancy_flag: true,
+          discrepancy_notes: true,
+          services_selected: true,
+          service_status: true,
+          custom_services: true,
+          expiry_date: true,
+          lot_number: true,
+          created_at: true,
+          updated_at: true,
+        },
+        orderBy: [{ display_order: "asc" }, { created_at: "asc" }],
+      }),
+      prisma.products.findMany({
+        where: { shipment_line_items: { some: { shipment_id: shipmentId } } },
+        select: {
+          id: true,
+          client_id: true,
+          product_name: true,
+          sku: true,
+          barcode: true,
+          default_fnsku: true,
+          default_fnsku_label_file_id: true,
+          needs_bundling: true,
+          bundle_size: true,
+          active: true,
+        },
+      }),
+      prisma.uploaded_files.findMany({ where: { shipment_line_items: { some: { shipment_id: shipmentId } } } }),
+      prisma.outbound_boxes.findMany({
+        where: { shipment_id: shipmentId },
+        select: {
+          id: true,
+          shipment_id: true,
+          sub_shipment_id: true,
+          pallet_id: true,
+          box_number: true,
+          manual_box_number: true,
+          pallet_number: true,
+          box_type: true,
+          box_size: true,
+          length_cm: true,
+          width_cm: true,
+          height_cm: true,
+          weight_kg: true,
+          weight_override: true,
+          weight_override_reason: true,
+          heavy_package_flag: true,
+          contents: true,
+          fba_shipping_label_file_id: true,
+          label_uploaded_at: true,
+          dispatched_at: true,
+          created_at: true,
+        },
+        orderBy: { box_number: "asc" },
+      }),
+      prisma.uploaded_files.findMany({ where: { outbound_boxes: { some: { shipment_id: shipmentId } } } }),
+      prisma.sub_shipments.findMany({
+        where: { parent_shipment_id: shipmentId },
+        select: {
+          id: true,
+          parent_shipment_id: true,
+          sequence_no: true,
+          reference: true,
+          status: true,
+          notes: true,
+          created_by: true,
+          dispatched_by: true,
+          created_at: true,
+          updated_at: true,
+          dispatched_at: true,
+          completed_at: true,
+          cancelled_at: true,
+        },
+        orderBy: { sequence_no: "asc" },
+      }),
+      prisma.sub_shipment_items.findMany({
+        where: { sub_shipments: { parent_shipment_id: shipmentId } },
+        select: {
+          id: true,
+          sub_shipment_id: true,
+          shipment_line_item_id: true,
+          quantity: true,
+          created_at: true,
+        },
+        orderBy: { created_at: "asc" },
+      }),
+      prisma.staff_check_ins.findMany({
+        where: { shipment_id: shipmentId },
+        select: {
+          id: true,
+          user_id: true,
+          checked_in_at: true,
+          checked_out_at: true,
+          duration_minutes: true,
+          notes: true,
+        },
+        orderBy: { checked_in_at: "desc" },
+      }),
+    ]);
+
+  const client = clients[0];
+  if (!shipment || !client) return null;
+
+  const usersById = byId(users);
+  const productsById = byId(products);
+  const lineItemFilesById = byId(lineItemFiles);
+  const boxFilesById = byId(boxFiles);
+  const boxesById = byId(boxes);
+  const subShipmentsById = byId(subShipments);
+  const itemsBySubShipmentId = new Map<string, typeof subShipmentItems>();
+  for (const item of subShipmentItems) {
+    const items = itemsBySubShipmentId.get(item.sub_shipment_id);
+    if (items) items.push(item);
+    else itemsBySubShipmentId.set(item.sub_shipment_id, [item]);
+  }
+  const findUser = (userId: string | null) => (userId ? usersById.get(userId) ?? null : null);
+
+  return {
+    ...shipment,
+    clients: client,
+    users_shipments_assigned_toTousers: findUser(shipment.assigned_to),
+    users_shipments_submitted_byTousers: findUser(shipment.submitted_by),
+    users_shipments_received_byTousers: findUser(shipment.received_by),
+    shipment_line_items: lineItems.map((item) => ({
+      ...item,
+      products: productsById.get(item.product_id) ?? null,
+      uploaded_files: item.fnsku_label_file_id ? lineItemFilesById.get(item.fnsku_label_file_id) ?? null : null,
+    })),
+    outbound_boxes: boxes.map((box) => {
+      const pallet = box.pallet_id ? boxesById.get(box.pallet_id) : undefined;
+      const subShipment = box.sub_shipment_id ? subShipmentsById.get(box.sub_shipment_id) : undefined;
+      return {
+        ...box,
+        uploaded_files: box.fba_shipping_label_file_id ? boxFilesById.get(box.fba_shipping_label_file_id) ?? null : null,
+        pallet: pallet
+          ? {
+              id: pallet.id,
+              box_number: pallet.box_number,
+              manual_box_number: pallet.manual_box_number,
+              pallet_number: pallet.pallet_number,
+              box_type: pallet.box_type,
+              dispatched_at: pallet.dispatched_at,
+            }
+          : null,
+        sub_shipments: subShipment
+          ? {
+              id: subShipment.id,
+              reference: subShipment.reference,
+              status: subShipment.status,
+              sequence_no: subShipment.sequence_no,
+            }
+          : null,
+      };
+    }),
+    sub_shipments: subShipments.map((subShipment) => ({
+      ...subShipment,
+      sub_shipment_items: itemsBySubShipmentId.get(subShipment.id) ?? [],
+    })),
+    staff_check_ins: checkIns,
+  };
+}
+
+async function loadShipmentInvoices(shipmentId: string) {
+  const subShipments = await prisma.sub_shipments.findMany({ where: { parent_shipment_id: shipmentId }, select: { id: true } });
+
+  return prisma.invoices.findMany({
+    where: {
+      OR: [{ shipment_id: shipmentId }, { sub_shipment_id: { in: subShipments.map((subShipment) => subShipment.id) } }],
+    },
+    select: {
+      id: true,
+      client_id: true,
+      shipment_id: true,
+      sub_shipment_id: true,
+      invoice_number: true,
+      invoice_date: true,
+      due_date: true,
+      invoice_type: true,
+      status: true,
+      subtotal: true,
+      vat_amount: true,
+      total: true,
+      pdf_file_id: true,
+      xlsx_file_id: true,
+      sent_at: true,
+      paid_at: true,
+      created_at: true,
+      uploaded_files_invoices_pdf_file_idTouploaded_files: true,
+      uploaded_files_invoices_xlsx_file_idTouploaded_files: true,
+      _count: { select: { invoice_line_items: true } },
+    },
+    orderBy: { created_at: "desc" },
+  });
+}
+
 export async function getShipmentViewBundle(
   req: Request,
   { params }: { params: { id: string } },
@@ -826,221 +1091,17 @@ export async function getShipmentViewBundle(
     const user = await requireUser(req);
     const mode = forcedMode ?? queryMode(req);
     const lookup = decodeURIComponent(params.id).trim();
-    const lookupFilters: Prisma.shipmentsWhereInput[] = [{ reference: lookup }];
-    if (isUuid(lookup)) lookupFilters.unshift({ id: lookup });
+    const shipmentId = isUuid(lookup)
+      ? lookup
+      : (await prisma.shipments.findFirst({ where: { reference: lookup, soft_deleted_at: null }, select: { id: true } }))?.id;
+    if (!shipmentId) throw new ApiError("Shipment not found", 404);
 
-    const shipment = await prisma.shipments.findFirst({
-      where: {
-        soft_deleted_at: null,
-        OR: lookupFilters,
-      },
-      select: {
-        id: true,
-        client_id: true,
-        reference: true,
-        status: true,
-        expected_arrival_date: true,
-        actual_arrival_date: true,
-        estimated_dispatch_date: true,
-        dispatched_date: true,
-        completed_date: true,
-        client_notes: true,
-        draft_payload: true,
-        draft_saved_at: true,
-        submitted_at: true,
-        submitted_by: true,
-        received_by: true,
-        assigned_to: true,
-        created_at: true,
-        updated_at: true,
-        clients: {
-          select: {
-            id: true,
-            company_name: true,
-            contact_name: true,
-            email: true,
-            phone: true,
-            status: true,
-          },
-        },
-        users_shipments_assigned_toTousers: {
-          select: { id: true, full_name: true, email: true, role: true, active: true },
-        },
-        users_shipments_submitted_byTousers: {
-          select: { id: true, full_name: true, email: true, role: true, active: true },
-        },
-        users_shipments_received_byTousers: {
-          select: { id: true, full_name: true, email: true, role: true, active: true },
-        },
-        shipment_line_items: {
-          select: {
-            id: true,
-            shipment_id: true,
-            product_id: true,
-            product_name: true,
-            fnsku: true,
-            barcode: true,
-            fnsku_label_file_id: true,
-            qty_expected: true,
-            qty_received: true,
-            dispatch_qty: true,
-            needs_bundling: true,
-            bundle_size: true,
-            display_order: true,
-            qty_discrepancy_flag: true,
-            discrepancy_notes: true,
-            services_selected: true,
-            service_status: true,
-            custom_services: true,
-            expiry_date: true,
-            lot_number: true,
-            created_at: true,
-            updated_at: true,
-            products: {
-              select: {
-                id: true,
-                client_id: true,
-                product_name: true,
-                sku: true,
-                barcode: true,
-                default_fnsku: true,
-                default_fnsku_label_file_id: true,
-                needs_bundling: true,
-                bundle_size: true,
-                active: true,
-              },
-            },
-            uploaded_files: true,
-          },
-          orderBy: [{ display_order: "asc" }, { created_at: "asc" }],
-        },
-        outbound_boxes: {
-          select: {
-            id: true,
-            shipment_id: true,
-            sub_shipment_id: true,
-            pallet_id: true,
-            box_number: true,
-            manual_box_number: true,
-            pallet_number: true,
-            box_type: true,
-            box_size: true,
-            length_cm: true,
-            width_cm: true,
-            height_cm: true,
-            weight_kg: true,
-            weight_override: true,
-            weight_override_reason: true,
-            heavy_package_flag: true,
-            contents: true,
-            fba_shipping_label_file_id: true,
-            label_uploaded_at: true,
-            dispatched_at: true,
-            created_at: true,
-            uploaded_files: true,
-            pallet: {
-              select: { id: true, box_number: true, manual_box_number: true, pallet_number: true, box_type: true, dispatched_at: true },
-            },
-            sub_shipments: {
-              select: { id: true, reference: true, status: true, sequence_no: true },
-            },
-          },
-          orderBy: { box_number: "asc" },
-        },
-        sub_shipments: {
-          select: {
-            id: true,
-            parent_shipment_id: true,
-            sequence_no: true,
-            reference: true,
-            status: true,
-            notes: true,
-            created_by: true,
-            dispatched_by: true,
-            created_at: true,
-            updated_at: true,
-            dispatched_at: true,
-            completed_at: true,
-            cancelled_at: true,
-            sub_shipment_items: {
-              select: {
-                id: true,
-                sub_shipment_id: true,
-                shipment_line_item_id: true,
-                quantity: true,
-                created_at: true,
-              },
-              orderBy: { created_at: "asc" },
-            },
-          },
-          orderBy: { sequence_no: "asc" },
-        },
-        staff_check_ins: {
-          select: {
-            id: true,
-            user_id: true,
-            checked_in_at: true,
-            checked_out_at: true,
-            duration_minutes: true,
-            notes: true,
-          },
-          orderBy: { checked_in_at: "desc" },
-        },
-      },
-    });
-
-    if (!shipment) throw new ApiError("Shipment not found", 404);
-    if (user.role === "client") {
-      if (!user.clientId || user.clientId !== shipment.client_id) throw new ApiError("Cannot access another client's data", 403);
-    }
-    if (mode === "detail") {
-      await refreshShipmentSubShipmentStatuses(shipment as unknown as { sub_shipments: JsonRecord[]; outbound_boxes: JsonRecord[] });
-    }
-
-    const lineItemIds = shipment.shipment_line_items.map((item) => item.id);
-    const boxIds = shipment.outbound_boxes.map((box) => box.id);
-    const subShipmentIds = shipment.sub_shipments.map((subShipment) => subShipment.id);
-    const directLineItemFileIds = shipment.shipment_line_items.map((item) => item.fnsku_label_file_id);
-    const directBoxFileIds = shipment.outbound_boxes.map((box) => box.fba_shipping_label_file_id);
-
-    const [catalogRows, invoices, subShipmentAvailability, assignableUsers] = await Promise.all([
+    const [shipment, catalogRows, invoices, assignableUsers] = await Promise.all([
+      loadShipmentForView(shipmentId),
       prisma.service_catalog.findMany({
         select: { code: true, display_name: true, unit_type: true, active: true },
       }),
-      mode === "detail"
-        ? prisma.invoices.findMany({
-            where: {
-              OR: [
-                { shipment_id: shipment.id },
-                ...(subShipmentIds.length ? [{ sub_shipment_id: { in: subShipmentIds } }] : []),
-              ],
-            },
-            select: {
-              id: true,
-              client_id: true,
-              shipment_id: true,
-              sub_shipment_id: true,
-              invoice_number: true,
-              invoice_date: true,
-              due_date: true,
-              invoice_type: true,
-              status: true,
-              subtotal: true,
-              vat_amount: true,
-              total: true,
-              pdf_file_id: true,
-              xlsx_file_id: true,
-              sent_at: true,
-              paid_at: true,
-              created_at: true,
-              uploaded_files_invoices_pdf_file_idTouploaded_files: true,
-              uploaded_files_invoices_xlsx_file_idTouploaded_files: true,
-              _count: { select: { invoice_line_items: true } },
-            },
-            orderBy: { created_at: "desc" },
-          })
-        : Promise.resolve([]),
-      mode === "detail" ? getSubShipmentAvailability(prisma, shipment.id) : Promise.resolve([]),
+      mode === "detail" ? loadShipmentInvoices(shipmentId) : Promise.resolve([]),
       user.role === "admin" && mode === "detail"
         ? prisma.users.findMany({
             select: {
@@ -1059,6 +1120,19 @@ export async function getShipmentViewBundle(
         : Promise.resolve([]),
     ]);
 
+    if (!shipment) throw new ApiError("Shipment not found", 404);
+    if (user.role === "client") {
+      if (!user.clientId || user.clientId !== shipment.client_id) throw new ApiError("Cannot access another client's data", 403);
+    }
+    if (mode === "detail") {
+      await refreshShipmentSubShipmentStatuses(shipment as unknown as { sub_shipments: JsonRecord[]; outbound_boxes: JsonRecord[] });
+    }
+
+    const lineItemIds = shipment.shipment_line_items.map((item) => item.id);
+    const boxIds = shipment.outbound_boxes.map((box) => box.id);
+    const directLineItemFileIds = shipment.shipment_line_items.map((item) => item.fnsku_label_file_id);
+    const directBoxFileIds = shipment.outbound_boxes.map((box) => box.fba_shipping_label_file_id);
+
     const invoiceIds = invoices.map((invoice) => invoice.id);
     const directInvoiceFileIds = invoices.flatMap((invoice) => [invoice.pdf_file_id, invoice.xlsx_file_id]);
     const directFileIds = uniqueValues([...directLineItemFileIds, ...directBoxFileIds, ...directInvoiceFileIds]);
@@ -1073,15 +1147,17 @@ export async function getShipmentViewBundle(
       ...(invoiceIds.length ? [{ linked_entity_type: "invoice", linked_entity_id: { in: invoiceIds } }] : []),
       ...(directFileIds.length ? [{ id: { in: directFileIds } }] : []),
     ];
-    const relatedFiles = fileOr.length
-      ? await prisma.uploaded_files.findMany({
-          where: {
-            client_id: shipment.client_id,
-            OR: fileOr,
-          },
-          orderBy: { uploaded_at: "desc" },
-        })
-      : [];
+    // Stock left to split is worked out after the split shipments above have been refreshed.
+    const [relatedFiles, subShipmentAvailability] = await Promise.all([
+      prisma.uploaded_files.findMany({
+        where: {
+          client_id: shipment.client_id,
+          OR: fileOr,
+        },
+        orderBy: { uploaded_at: "desc" },
+      }),
+      mode === "detail" ? getSubShipmentAvailability(prisma, shipment.id) : Promise.resolve([]),
+    ]);
     const relationFiles = [
       ...shipment.shipment_line_items.map((item) => item.uploaded_files).filter(Boolean),
       ...shipment.outbound_boxes.map((box) => box.uploaded_files).filter(Boolean),
