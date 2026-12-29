@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { buildServiceTasks, serviceTaskItemSelect } from "@/lib/serviceTasks";
 import { json } from "@/lib/validation";
 
 const MAX_SHIPMENT_LOOKUPS = 100;
@@ -23,16 +24,6 @@ function parseGetRequest(req: Request) {
   ]);
 
   return batchShipmentServicesSchema.parse({ shipmentIds });
-}
-
-function asStringArray(value: unknown) {
-  return Array.isArray(value) ? value.map(String).filter(Boolean) : [];
-}
-
-function asObject(value: unknown) {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 async function getBatchShipmentServices(req: Request, input: z.infer<typeof batchShipmentServicesSchema>) {
@@ -63,23 +54,7 @@ async function getBatchShipmentServices(req: Request, input: z.infer<typeof batc
       id: true,
       reference: true,
       client_id: true,
-      shipment_line_items: {
-        select: {
-          id: true,
-          product_name: true,
-          services_selected: true,
-          service_status: true,
-          products: {
-            select: {
-              id: true,
-              sku: true,
-              product_name: true,
-              default_fnsku: true,
-              barcode: true,
-            },
-          },
-        },
-      },
+      shipment_line_items: { select: serviceTaskItemSelect },
     },
   });
 
@@ -93,41 +68,7 @@ async function getBatchShipmentServices(req: Request, input: z.infer<typeof batc
   );
 
   const shipmentRows = orderedShipments.map((shipment) => {
-    const tasks = shipment.shipment_line_items.flatMap((item) => {
-      const selected = asStringArray(item.services_selected);
-      const statuses = asObject(item.service_status);
-      const productName = item.product_name ?? item.products.product_name;
-
-      return selected.map((service) => {
-        const status = String(statuses[service] ?? "PENDING");
-        const unitsDone = Number(statuses[`${service}:unitsDone`] ?? 0);
-
-        return {
-          id: `${item.id}:${service}`,
-          taskId: `${item.id}:${service}`,
-          task_id: `${item.id}:${service}`,
-          shipmentId: shipment.id,
-          shipment_id: shipment.id,
-          shipmentReference: shipment.reference,
-          shipment_reference: shipment.reference,
-          shipmentItemId: item.id,
-          shipment_item_id: item.id,
-          lineItemId: item.id,
-          line_item_id: item.id,
-          serviceType: service,
-          service_type: service,
-          status,
-          unitsDone,
-          units_done: unitsDone,
-          product: item.products,
-          products: item.products,
-          productSku: item.products.sku,
-          product_sku: item.products.sku,
-          productName,
-          product_name: productName,
-        };
-      });
-    });
+    const tasks = buildServiceTasks(shipment);
 
     const grouped = tasks.reduce<Record<string, typeof tasks>>((acc, task) => {
       acc[task.serviceType] ??= [];

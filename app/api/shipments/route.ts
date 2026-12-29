@@ -15,7 +15,7 @@ import {
   parseSubmittedItems,
   SHIPMENT_WRITE_TRANSACTION_OPTIONS,
 } from "@/lib/shipmentDrafts";
-import { serializeLightShipment, serializeShipment, shipmentContractInclude, shipmentLightSelect } from "@/lib/shipmentContract";
+import { serializeLightShipment, serializeLightShipmentWithServices, shipmentLightWithServicesSelect, serializeShipment, shipmentContractInclude, shipmentLightSelect } from "@/lib/shipmentContract";
 import { json } from "@/lib/validation";
 
 const createSchema = z.object({
@@ -58,17 +58,13 @@ export async function GET(req: Request) {
         : undefined,
     };
     if (url.searchParams.get("view") === "light") {
-      const [rows, total] = await Promise.all([
-        prisma.shipments.findMany({
-          where,
-          select: shipmentLightSelect,
-          orderBy: { created_at: "desc" },
-          skip: (page - 1) * limit,
-          take: limit,
-        }),
-        prisma.shipments.count({ where }),
-      ]);
-      return compactSuccess(req, { rows: rows.map(serializeLightShipment), total, page, limit, totalPages: Math.ceil(total / limit), view: "light" });
+      const listArgs = { where, orderBy: { created_at: "desc" as const }, skip: (page - 1) * limit, take: limit };
+      const loadRows = async () =>
+        url.searchParams.get("services") === "1"
+          ? (await prisma.shipments.findMany({ ...listArgs, select: shipmentLightWithServicesSelect })).map(serializeLightShipmentWithServices)
+          : (await prisma.shipments.findMany({ ...listArgs, select: shipmentLightSelect })).map(serializeLightShipment);
+      const [rows, total] = await Promise.all([loadRows(), prisma.shipments.count({ where })]);
+      return compactSuccess(req, { rows, total, page, limit, totalPages: Math.ceil(total / limit), view: "light" });
     }
     const [rows, total] = await Promise.all([
       prisma.shipments.findMany({

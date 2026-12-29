@@ -1,3 +1,4 @@
+import { buildServiceTasks, serviceTaskItemSelect } from "@/lib/serviceTasks";
 import { Prisma } from "@prisma/client";
 import { boxNumberResponseFields } from "@/lib/boxNumbers";
 import { publicSubShipmentStatusFields } from "@/lib/subShipments";
@@ -321,6 +322,20 @@ export const shipmentLightSelect = {
     },
   },
 } satisfies Prisma.shipmentsSelect;
+
+// `?view=light&services=1`: the same, with each shipment's service tasks included.
+export const shipmentLightWithServicesSelect = {
+  ...shipmentLightSelect,
+  shipment_line_items: {
+    select: { ...shipmentLightSelect.shipment_line_items.select, ...serviceTaskItemSelect },
+  },
+} satisfies Prisma.shipmentsSelect;
+
+export function serializeLightShipmentWithServices(
+  shipment: Prisma.shipmentsGetPayload<{ select: typeof shipmentLightWithServicesSelect }>,
+) {
+  return { ...serializeLightShipment(shipment), serviceTasks: buildServiceTasks(shipment) };
+}
 
 export function serializeLightShipment(shipment: Prisma.shipmentsGetPayload<{ select: typeof shipmentLightSelect }>) {
   const { shipment_line_items, ...header } = shipment;
