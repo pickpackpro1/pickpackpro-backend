@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireRole } from "@/lib/auth";
 import { assertTransition } from "@/lib/businessLogic";
-import { sendEmail } from "@/lib/email";
+import { sendEmailAfterResponse } from "@/lib/email";
 import { ensureShipmentDraftInvoice } from "@/lib/invoicing";
 import { prisma } from "@/lib/prisma";
 import { json } from "@/lib/validation";
@@ -45,7 +45,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
           },
         });
         try {
-          await sendEmail({
+          sendEmailAfterResponse({
             to: clientUser.email,
             subject: `Shipment Dispatched — ${shipment.reference}`,
             html: `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f6f9;padding:40px 0;font-family:Arial,sans-serif;">

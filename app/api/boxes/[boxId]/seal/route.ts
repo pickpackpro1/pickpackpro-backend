@@ -2,7 +2,7 @@ import { z } from "zod";
 import { handleApiError, success } from "@/lib/apiResponse";
 import { requireRole } from "@/lib/auth";
 import { assertBoxWeightsReadyToSeal } from "@/lib/boxConstraints";
-import { sendEmail } from "@/lib/email";
+import { sendEmailAfterResponse } from "@/lib/email";
 import { ensureShipmentDraftInvoice, ensureSubShipmentDraftInvoice } from "@/lib/invoicing";
 import { dispatchBoxOrPallet } from "@/lib/pallets";
 import { prisma } from "@/lib/prisma";
@@ -59,7 +59,7 @@ export async function PATCH(req: Request, { params }: { params: { boxId: string 
             },
           });
           try {
-            await sendEmail({
+            sendEmailAfterResponse({
               to: clientUser.email,
               subject: `Shipment Dispatched — ${shipmentBeforeRefresh.reference}`,
               html: `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f6f9;padding:40px 0;font-family:Arial,sans-serif;">

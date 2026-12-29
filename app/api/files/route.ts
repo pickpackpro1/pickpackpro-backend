@@ -1,7 +1,7 @@
 import { FileType } from "@prisma/client";
 import { ApiError, handleApiError, success } from "@/lib/apiResponse";
 import { requireClientAccess, requireUser } from "@/lib/auth";
-import { sendEmail } from "@/lib/email";
+import { sendEmailAfterResponse } from "@/lib/email";
 import { prisma } from "@/lib/prisma";
 import { DRAFT_FNSKU_ENTITY_TYPES } from "@/lib/shipmentDrafts";
 import { refreshSubShipmentStatusFromBoxes } from "@/lib/subShipments";
@@ -238,7 +238,7 @@ export async function POST(req: Request) {
             where: { id: { in: staffToNotify }, active: true },
             select: { email: true },
           });
-          await sendEmail({
+          sendEmailAfterResponse({
             to: staffEmails.map((staff) => staff.email),
             subject: `FBA Label Uploaded — ${box.shipments.reference}`,
             html: `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f6f9;padding:40px 0;font-family:Arial,sans-serif;">

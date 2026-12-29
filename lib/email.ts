@@ -1,3 +1,4 @@
+import { waitUntil } from "@vercel/functions";
 import { Resend } from "resend";
 
 const resend = new Resend(process.env.RESEND_API_KEY);
@@ -21,4 +22,9 @@ export async function sendEmail({
   } catch (err) {
     console.error("[email] Failed to send email:", err);
   }
+}
+
+// For notification emails: the person clicking gets their answer at once and the email goes out right after.
+export function sendEmailAfterResponse(email: Parameters<typeof sendEmail>[0]): void {
+  waitUntil(sendEmail(email));
 }

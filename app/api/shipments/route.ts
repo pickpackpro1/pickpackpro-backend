@@ -3,7 +3,7 @@ import { ShipmentStatus } from "@prisma/client";
 import { z } from "zod";
 import { handleApiError, success } from "@/lib/apiResponse";
 import { requireClientAccess, requireUser } from "@/lib/auth";
-import { sendEmail } from "@/lib/email";
+import { sendEmailAfterResponse } from "@/lib/email";
 import { prisma } from "@/lib/prisma";
 import { generateShipmentRef } from "@/lib/referenceGen";
 import {
@@ -155,7 +155,7 @@ export async function POST(req: Request) {
     });
     try {
       const adminEmails = admins.map((admin) => admin.email);
-      await sendEmail({
+      sendEmailAfterResponse({
         to: adminEmails,
         subject: `New Shipment Submitted — ${shipment.reference}`,
         html: `<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f6f9;padding:40px 0;font-family:Arial,sans-serif;">
